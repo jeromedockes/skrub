@@ -150,7 +150,7 @@ class TimeSeriesSplitter:
         if X is None:
             raise TypeError("X is required to determine n_splits")
 
-        return len(self.split(X))
+        return sum(1 for _ in self.split(X))
 
     def get_boundaries(self, min_date, max_date):
         """
