@@ -166,9 +166,8 @@ class TimeSeriesSplitter:
 
         Returns
         -------
-        boundaries : list of tuple
-            List of (train, test) tuples, where each element
-            is a tuple of (start_date, end_date).
+        boundaries : list of dict
+            keys are train_end_included, test_start_excluded, test_end_included
         """
         gap = to_offset(self.gap_size)
         min_date = pd.Timestamp(min_date)
