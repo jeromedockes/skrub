@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+from pandas.tseries.frequencies import to_offset
 
 from . import _dataframe as sbd
 from ._dispatch import dispatch, raise_dispatch_unregistered_type
@@ -169,17 +170,15 @@ class TimeSeriesSplitter:
             List of (train, test) tuples, where each element
             is a tuple of (start_date, end_date).
         """
-        gap = pd.tseries.frequencies.to_offset(self.gap_size)
+        gap = to_offset(self.gap_size)
         min_date = pd.Timestamp(min_date)
         # rollback manually to avoid bug with negative frequencies in pandas < 3:
         # https://github.com/pandas-dev/pandas/issues/56147
-        max_date = pd.tseries.frequencies.to_offset(self.test_size).rollback(
-            pd.Timestamp(max_date)
-        )
+        max_date = to_offset(self.test_size).rollback(pd.Timestamp(max_date))
         all_test_end_incl = pd.date_range(
             start=max_date,
-            end=min_date + pd.tseries.frequencies.to_offset(self.min_train_size) + gap,
-            freq=f"-{self.test_size}",
+            end=min_date + to_offset(self.min_train_size) + gap,
+            freq=-to_offset(self.test_size),
         ).to_pydatetime()
         all_test_start_excl = all_test_end_incl[1:][: self.max_nsplits][::-1]
         all_test_end_incl = all_test_end_incl[:-1][: self.max_nsplits][::-1]
