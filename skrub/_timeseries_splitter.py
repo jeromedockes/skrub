@@ -6,27 +6,35 @@ from ._dispatch import dispatch, raise_dispatch_unregistered_type
 
 
 @dispatch
-def _split_boundaries(time, train, test):
-    raise_dispatch_unregistered_type(time, train, test, kind="Series")
+def _split_boundaries(time, boundaries):
+    raise_dispatch_unregistered_type(time, boundaries, kind="Series")
 
 
 @_split_boundaries.specialize("pandas", argument_type="Column")
-def _split_boundaries_pandas(time, train, test):
-    train_mask = time.between(train[0], train[1], inclusive="left").to_numpy()
+def _split_boundaries_pandas(time, boundaries):
+    train_mask = (time <= boundaries["train_end_included"]).to_numpy()
     train_indices = np.where(train_mask)[0]
 
-    test_mask = time.between(test[0], test[1], inclusive="left").to_numpy()
+    test_mask = time.between(
+        boundaries["test_start_excluded"],
+        boundaries["test_end_included"],
+        inclusive="right",
+    ).to_numpy()
     test_indices = np.where(test_mask)[0]
 
     return train_indices, test_indices
 
 
 @_split_boundaries.specialize("polars", argument_type="Column")
-def _split_boundaries_polars(time, train, test):
-    train_mask = time.is_between(train[0], train[1], closed="left").to_numpy()
+def _split_boundaries_polars(time, boundaries):
+    train_mask = (time <= boundaries["train_end_included"]).to_numpy()
     train_indices = np.where(train_mask)[0]
 
-    test_mask = time.is_between(test[0], test[1], closed="left").to_numpy()
+    test_mask = time.is_between(
+        boundaries["test_start_excluded"],
+        boundaries["test_end_included"],
+        closed="right",
+    ).to_numpy()
     test_indices = np.where(test_mask)[0]
 
     return train_indices, test_indices
@@ -90,7 +98,6 @@ class TimeSeriesSplitter:
         self.min_train_size = min_train_size
         self.test_size = test_size
         self.gap_size = gap_size
-        self.gap = pd.tseries.frequencies.to_offset(self.gap_size)
         self.max_nsplits = max_nsplits
 
     def split(self, X, y=None, groups=None):
@@ -119,10 +126,8 @@ class TimeSeriesSplitter:
 
         boundaries = self.get_boundaries(min_date, max_date)
 
-        for train, gap_period, test in boundaries[: self.max_nsplits]:
-            train_indices, test_indices = _split_boundaries(time, train, test)
-
-            yield train_indices, test_indices
+        for b in boundaries:
+            yield _split_boundaries(time, b)
 
     def get_n_splits(self, X=None, y=None, groups=None):
         """
@@ -143,9 +148,9 @@ class TimeSeriesSplitter:
             Number of train/test splits.
         """
         if X is None:
-            raise ValueError("X is required to determine n_splits")
+            raise TypeError("X is required to determine n_splits")
 
-        return len(self.split)
+        return len(self.split(X))
 
     def get_boundaries(self, min_date, max_date):
         """
@@ -161,33 +166,32 @@ class TimeSeriesSplitter:
         Returns
         -------
         boundaries : list of tuple
-            List of (train, gap_period, test) tuples, where each element
+            List of (train, test) tuples, where each element
             is a tuple of (start_date, end_date).
         """
+        gap = pd.tseries.frequencies.to_offset(self.gap_size)
         min_date = pd.Timestamp(min_date)
-        max_date = pd.Timestamp(max_date)
-        min_train = min_date + pd.tseries.frequencies.to_offset(self.min_train_size)
-        dateranges = pd.date_range(
-            start=max_date,
-            end=min_train + self.gap,
-            freq=f"-{self.test_size}",
+        # rollback manually to avoid bug with negative frequencies in pandas < 3:
+        # https://github.com/pandas-dev/pandas/issues/56147
+        max_date = pd.tseries.frequencies.to_offset(self.test_size).rollback(
+            pd.Timestamp(max_date)
         )
-
-        # make a split that includes the newest data even if the
-        # input frequency does not naturally land on the newest
-        # date - although size of this last split < test_size
-        if len(dateranges) == 0 or dateranges[0] != max_date:
-            dateranges = pd.DatetimeIndex([max_date]).union(dateranges, sort=False)
-
-        dateranges = dateranges.to_pydatetime()
-        min_date = min_date.to_pydatetime()
-
+        all_test_end_incl = pd.date_range(
+            start=max_date,
+            end=min_date + pd.tseries.frequencies.to_offset(self.min_train_size) + gap,
+            freq=f"-{self.test_size}",
+        ).to_pydatetime()
+        all_test_start_excl = all_test_end_incl[1:][: self.max_nsplits][::-1]
+        all_test_end_incl = all_test_end_incl[:-1][: self.max_nsplits][::-1]
         boundaries = []
-        for start, end in zip(dateranges[1:], dateranges[:-1]):
-            train = (min_date, start - self.gap)
-            gap_period = (start - self.gap, start)
-            test = (start, end)
-
-            boundaries.append((train, gap_period, test))
-
+        for test_start_excl, test_end_incl in zip(
+            all_test_start_excl, all_test_end_incl
+        ):
+            boundaries.append(
+                {
+                    "train_end_included": (test_start_excl - gap).to_pydatetime(),
+                    "test_start_excluded": test_start_excl,
+                    "test_end_included": test_end_incl,
+                }
+            )
         return boundaries
